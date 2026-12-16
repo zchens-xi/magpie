@@ -27,17 +27,36 @@ var runStarted = time.Now().UnixNano()
 // back when quitting is for a quit that leaves no gateway.
 var restartArranged atomic.Bool
 
+// beginRestart checks again after the feed check and before the swap.
+// Once a launch is arranged this process admits no new CLI changes.
+func (u *updater) beginRestart() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.cliChanges != 0 || u.launching || pending.Load() != nil {
+		return false
+	}
+	u.launching = true
+	return true
+}
+
+func (u *updater) endRestart() {
+	u.mu.Lock()
+	u.launching = false
+	u.mu.Unlock()
+}
+
 // restartSelfNow arranges for this magpie to start again once it is gone;
 // the caller then quits (leave). An update staged is installed on the way,
 // as the updater's restart would. magpie web runs again in its own place
 // (Web.Wait). False when it can't: the caller runs on.
 func restartSelfNow(web, window bool, view string) bool {
-	if pending.Load() != nil {
-		return false // a handover under way restarts already
-	}
 	if updates.json().State == "ready" {
 		return restartToUpdate(web, window, view)
 	}
+	if !updates.beginRestart() {
+		return false
+	}
+	defer updates.endRestart()
 	unmarkQuietRestart() // one asked for comes to the front
 	if web {
 		webReexec.Store(true)

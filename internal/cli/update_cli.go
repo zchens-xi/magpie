@@ -370,6 +370,9 @@ func restartAsk(base, version string, force bool) string {
 		}
 		return "magpie " + r.Version + " restarts into " + version + " now" + carried
 	case "waiting":
+		if r.ChangingCLI {
+			return "magpie " + r.Version + " is waiting for CLI changes to finish before restarting into " + version
+		}
 		n := 0
 		if r.Busy != nil {
 			n = r.Busy.Requests + r.Busy.Tools

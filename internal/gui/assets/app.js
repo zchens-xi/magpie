@@ -4674,7 +4674,8 @@ async function renderUpdateBadge() {
     const a = { v: u.latest, busy: updateBusyText(u.busy, u.using) || "…" }, w = updateWaitWhy(u);
     // with nothing in flight: the click restarts, and the window in use, if it is, is what holds it
     b.title = !w ? t("Restart to update to {v}", a) + (u.using ? " · " + a.busy : "") : t(w < 2 ? "magpie restarts to update to {v} once the replies through a Claude subscription have finished: {busy}. Other requests carry on across the restart. Click to restart now." : "magpie restarts to update to {v} once the agents' requests through the gateway have finished: {busy}. Click to restart now.", a);
-    b.onclick = () => {
+    if (u.changingCLI) b.title = t("Waiting for CLI changes to finish");
+    b.onclick = u.changingCLI ? null : () => {
       if (Date.now() - (+b.dataset.armed || 0) < 1500) return;
       b.classList.add("busy");
       label.textContent = t("Restarting…");
@@ -21821,8 +21822,9 @@ async function renderUpdate(r, u) {
       const busyNow = updateBusyText(u.busy, u.using);
       if (u.waiting) {
         const w = updateWaitWhy(u);
-        sub.textContent += (w ? " · " + t(w < 2 ? "restarts once the Claude subscription's replies have finished" : "restarts once the gateway is idle") : "") + (busyNow ? " · " + busyNow : "");
-        btn(t("Restart now"), () => install("now"));
+        if (u.changingCLI) sub.textContent += " · " + t("Waiting for CLI changes to finish");
+        else sub.textContent += (w ? " · " + t(w < 2 ? "restarts once the Claude subscription's replies have finished" : "restarts once the gateway is idle") : "") + (busyNow ? " · " + busyNow : "");
+        if (!u.changingCLI) btn(t("Restart now"), () => install("now"));
         btn(t("Cancel"), () => install("cancel"));
         again(1000);
         break;

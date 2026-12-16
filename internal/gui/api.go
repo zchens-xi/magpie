@@ -1814,6 +1814,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
+		if !updates.beginCLIChange(rw) {
+			return
+		}
+		defer updates.endCLIChange()
 		c, err := a.UpdateCLI()
 		if err != nil {
 			fail(rw, err)
@@ -1844,6 +1848,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 		}
+		if !updates.beginCLIChange(rw) {
+			return
+		}
+		defer updates.endCLIChange()
 		res, err := a.UninstallCLI()
 		if err != nil {
 			fail(rw, err)

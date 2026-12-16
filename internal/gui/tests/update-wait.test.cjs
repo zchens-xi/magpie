@@ -20,6 +20,7 @@ const assets = path.resolve(__dirname, "../assets");
 const words = {
   en: {
     version: "Version", restart: "Restart to update", now: "Restart now", cancel: "Cancel", restarting: "Restarting…",
+    cli: "Waiting for CLI changes to finish",
     busy: "0.1.401 is downloaded · 2 in flight · 1 awaiting tool results",
     waiting: "0.1.401 is downloaded · restarts once the gateway is idle · 2 in flight · 1 awaiting tool results",
     waitingLess: "0.1.401 is downloaded · restarts once the gateway is idle · 1 in flight",
@@ -31,6 +32,7 @@ const words = {
   },
   zh: {
     version: "版本", restart: "重启以更新", now: "立即重启", cancel: "取消", restarting: "正在重启…",
+    cli: "等待 CLI 操作完成",
     busy: "0.1.401 已下载 · 2 个请求进行中 · 1 个工具调用待返回",
     waiting: "0.1.401 已下载 · 网关空闲后自动重启 · 2 个请求进行中 · 1 个工具调用待返回",
     waitingLess: "0.1.401 已下载 · 网关空闲后自动重启 · 1 个请求进行中",
@@ -161,6 +163,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await subIs(page, row, w.restarting).catch(() => {});
         assert.equal((await sub.textContent()).trim(), w.restarting);
         assert.equal(await scrolls(page), before, "no click moves the page");
+        assert.deepEqual(errors, []);
+      });
+
+      await t.test(lang + ": a CLI change can be waited out or cancelled, never interrupted", async () => {
+        const ctl = fresh({ waiting: true, changingCLI: true, handover: true, busy: null });
+        const { page, errors } = await open(lang, ctl, "?view=settings&tab=about", 900);
+        const row = page.locator("#about .row.pref", { has: page.locator(".name", { hasText: w.version }) }).first();
+        await subIs(page, row, w.cli);
+        assert.deepEqual(await row.locator(".val button").allTextContents(), [w.cancel]);
+        const pill = page.locator("#update");
+        await pill.waitFor({ state: "visible" });
+        assert.equal(await pill.getAttribute("title"), w.cli);
+        await pill.click();
+        await row.locator("button", { hasText: w.cancel }).click();
+        assert.deepEqual(ctl.installs, [{ view: "settings", when: "cancel" }]);
         assert.deepEqual(errors, []);
       });
 

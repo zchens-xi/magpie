@@ -37,7 +37,9 @@ type RestartReply struct {
 	// restart nobody clicked waits out too (T3tzuu on X: with nothing in
 	// flight, the wait was told as one for requests)
 	Using bool `json:"using,omitempty"`
-	// Forced: asked with force, restarting at once whatever is in flight
+	// CLI changes must finish even for a forced restart.
+	ChangingCLI bool `json:"changingCLI,omitempty"`
+	// Forced skips the gateway and window waits.
 	Forced bool `json:"forced,omitempty"`
 	// Drain is the seconds a waiting restart waits at most; past it the
 	// restart goes ahead and cuts what is still in flight (ljlwlcz on X: a
@@ -62,7 +64,7 @@ func SetRestarter(f func(version string) RestartReply) {
 var forceRestarter atomic.Pointer[func(version string) RestartReply]
 
 // SetForceRestarter is SetRestarter's for `magpie update --force`: f
-// restarts at once, whatever is in flight. Without one a forced ask gets
+// skips the gateway and window waits. Without one a forced ask gets
 // the ordinary answer, with Forced unset.
 func SetForceRestarter(f func(version string) RestartReply) {
 	if f == nil {
