@@ -133,6 +133,11 @@ type updater struct {
 	followed  bool
 	// installRequests lets every window see a click still handled elsewhere.
 	installRequests int
+
+	// npm can leave a CLI missing if this process exits mid-upgrade
+	// (#10446). Admission to a CLI change and to a restart share mu.
+	cliChanges int
+	launching  bool
 }
 
 type updateJSON struct {
@@ -201,9 +206,10 @@ type updateJSON struct {
 	// ready: what the gateway this process serves has in flight, which a
 	// restart would cut short; Waiting, the restart waits for it to end;
 	// GaveUp, the last wait ran out with it still busy
-	Busy    *gateway.Busy `json:"busy,omitempty"`
-	Waiting bool          `json:"waiting,omitempty"`
-	GaveUp  bool          `json:"gaveUp,omitempty"`
+	Busy        *gateway.Busy `json:"busy,omitempty"`
+	Waiting     bool          `json:"waiting,omitempty"`
+	ChangingCLI bool          `json:"changingCLI,omitempty"`
+	GaveUp      bool          `json:"gaveUp,omitempty"`
 	// Handover, the restart hands the gateway to the new version
 	// (handover.go): Busy is then the Claude subscription's turns alone,
 	// every other request finishing as the new version takes the next
@@ -1003,6 +1009,7 @@ func (u *updater) jsonIn(lang string) updateJSON {
 		j.Waiting, j.GaveUp = u.waiting, u.gaveUp && !u.waiting
 		j.Using = u.waiting && !u.waitAsked && (inUseAt(time.Now()) || fullHeld.Load())
 		j.Handover = handover
+		j.ChangingCLI = u.cliChanges != 0
 		if busy.Any() {
 			j.Busy = &busy
 		}
@@ -1180,7 +1187,7 @@ func updateRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("POST /api/update/install", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			View string `json:"view"`
-			// When: "now" restarts whatever is in flight, "cancel" stops
+			// When: "now" skips the gateway wait, "cancel" stops
 			// a restart waiting; else a busy gateway is waited for (#577)
 			When string `json:"when"`
 		}
@@ -1207,8 +1214,8 @@ func updateRoutes(mux *http.ServeMux, w Windows) {
 			return false
 		}
 		if updates.json().State == "ready" {
-			if in.When != "now" && !updates.idle() {
-				updates.waitIdle(restart, true)
+			if !updates.canRestart(in.When == "now") {
+				updates.waitToRestart(restart, true, in.When == "now")
 				writeJSON(rw, updates.json())
 				return
 			}
@@ -1222,16 +1229,18 @@ func updateRoutes(mux *http.ServeMux, w Windows) {
 				// found the download waiting and offered Restart to update
 				// as before: the click did nothing (canlee886 on X, a slow
 				// feed); a second one restarted.
-				updates.waitIdle(restart, true)
-				updates.mu.Lock()
-				updates.waitNow = in.When == "now"
-				updates.mu.Unlock()
+				updates.waitToRestart(restart, true, in.When == "now")
 				writeJSON(rw, updates.json())
 				return
 			}
 		}
 		switch j := updates.json(); {
 		case j.State == "ready":
+			// A CLI update may have started while the feed was asked.
+			if j.ChangingCLI {
+				updates.waitToRestart(restart, true, in.When == "now")
+				break
+			}
 			if restartFrom(w, in.View) {
 				rw.WriteHeader(http.StatusNoContent)
 				go leave(w.Quit)
@@ -1272,6 +1281,36 @@ func updateRoutes(mux *http.ServeMux, w Windows) {
 
 // relaunchBinary is update.RelaunchBinary; tests stand in for it.
 var relaunchBinary = update.RelaunchBinary
+
+// beginCLIChange keeps a package manager out of a process already
+// leaving. Different pages can update multiple CLIs at once.
+func (u *updater) beginCLIChange(w http.ResponseWriter) bool {
+	u.mu.Lock()
+	if u.launching || pending.Load() != nil || restartArranged.Load() || webReexec.Load() {
+		u.mu.Unlock()
+		http.Error(w, "Restarting…", http.StatusServiceUnavailable)
+		return false
+	}
+	u.cliChanges++
+	u.mu.Unlock()
+	return true
+}
+
+func (u *updater) endCLIChange() {
+	u.mu.Lock()
+	u.cliChanges--
+	refresh := u.cliChanges == 0 && u.waiting
+	u.mu.Unlock()
+	if refresh {
+		u.told()
+	}
+}
+
+func (u *updater) changingCLI() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.cliChanges != 0
+}
 
 // restartFrom is restartToUpdate asked from w's page, on view: a browser
 // on the app's page restarts the app, with its window up as it was, not
@@ -1337,9 +1376,10 @@ func restartInto(web, window bool, view string, bySelf bool) bool {
 // restartAs is restartInto with the window, by itself, asked for
 // minimised (bySelfWindow).
 func restartAs(web, window bool, view string, bySelf, minimised bool) bool {
-	if pending.Load() != nil {
-		return false // a handover under way restarts already
+	if !updates.beginRestart() {
+		return false
 	}
+	defer updates.endRestart()
 	bundle, exe := updates.bundle, updates.exe
 	updates.mu.Lock()
 	version := ""

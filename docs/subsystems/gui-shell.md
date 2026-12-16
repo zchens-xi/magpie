@@ -2456,7 +2456,7 @@ holds up is carried through by the app itself (`waitIdle` from the
 install route, `waitFor`), not by the page: the route answers `checking`
 or `downloading` with `waiting`, the waiting copy isn't shown as `ready`
 meanwhile (`jsonIn`), and the restart is made once the newest is in, the
-gateway idle (or at once after Restart now, `waitNow`). Settings' Version
+gateway idle (Restart now, `waitNow`, skips the gateway wait). Settings' Version
 card shows the check and the download and, once the app is gone, that it
 is restarting (`again` in `renderUpdate`); the header's Update shows them
 and then the wait. Before, the route answered a bare `checking` once
@@ -2478,6 +2478,28 @@ failed download (`error` with `retry`) after `retryAfter` (30 minutes),
 not at the next `UpdateEvery`. See `TestUpdateClockFetchesNewerThanWaiting`,
 `TestUpdateCheckDuringDownloadTakesNewer`,
 `TestUpdateWaitingRestartKeepsItsDownload` and `TestUpdateFetchDue`.
+
+### CLI updates and uninstalls delay the restart (#10446)
+
+The process that serves the page runs CLI updates and uninstalls.
+A package manager can move the working command aside before
+writing its replacement. Restarting magpie in that interval can leave
+the command missing.
+
+The [handlers](../../internal/gui/api.go) count those operations with
+`beginCLIChange` and `endCLIChange` in [update.go](../../internal/gui/update.go).
+A restart to update [waits](../../internal/gui/update_wait.go) for all of
+them to return, including failures. Gateway handover, Restart now, the
+terminal's drain deadline and `--force` cannot bypass this wait. The
+page and terminal read `changingCLI` separately from the gateway counts.
+Settings still offers Cancel. A plain restart without an update is
+refused while a CLI change runs. Explicit Quit is unchanged.
+
+[beginRestart](../../internal/gui/restart.go) checks again before launch
+under the same lock. Once the restart starts, this process refuses new
+CLI changes with HTTP 503. If the launch fails and magpie stays open,
+it accepts them again. See [the DSH and concurrent CLI tests](../../internal/gui/update_cli_wait_test.go)
+and [the page test](../../internal/gui/tests/update-wait.test.cjs).
 
 ### A restart to update hands the gateway over
 
@@ -2653,7 +2675,7 @@ What the old process alone has:
   (`ForwardCallbacks`, `forwardCallback`; `ownCallback` lets them in while
   forwarding is on). See [Claude subscription bridge](claude-subscription-bridge.md#a-restart-to-update).
 - Bridge turns can't move to another process, so a restart that hands
-  over waits only for them (`restartBusy`, `blocking`: `Busy.Bridge` as
+  over waits only for them among gateway requests (`restartBusy`, `blocking`: `Busy.Bridge` as
   Requests, `Tools`, `BridgeLast` as Last). The page is told
   (`updateJSON.Handover`) and says it waits for the Claude subscription's
   replies, with other requests carrying on across the restart.

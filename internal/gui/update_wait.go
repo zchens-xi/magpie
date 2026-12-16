@@ -20,7 +20,7 @@ import (
 // between one request and the next. It waits waitMost at most; then the
 // update stays downloaded, put in on quitting or at the next restart, and
 // a newer version out meanwhile is the one restarted into. "Restart now"
-// restarts at once, whatever is in flight.
+// skips the gateway wait. A CLI change always finishes first (#10446).
 var (
 	idleSettle = 10 * time.Second
 	waitMost   = time.Hour
@@ -115,15 +115,22 @@ func idleAt(b gateway.Busy, now time.Time) bool {
 	return !b.Any() && now.Sub(b.Last) >= idleSettle
 }
 
-// idle is whether the gateway is idle now.
-func (u *updater) idle() bool { return idleAt(restartBusy(), time.Now()) }
+// A handover can carry gateway requests, but never a package manager.
+func (u *updater) canRestart(now bool) bool {
+	return !u.changingCLI() && (now || idleAt(restartBusy(), time.Now()))
+}
 
 // waitIdle has restart run once the gateway is idle; a wait under way
 // takes the newer restart (the window as it is now). asked is a click's
 // (Restart to update), not Settings' AutoRestart's.
 func (u *updater) waitIdle(restart func() bool, asked bool) {
+	u.waitToRestart(restart, asked, false)
+}
+
+// now bypasses gateway activity only. Set it before the first wait tick.
+func (u *updater) waitToRestart(restart func() bool, asked, now bool) {
 	u.mu.Lock()
-	u.whenIdle, u.gaveUp, u.waitAsked, u.waitNow = restart, false, asked, false
+	u.whenIdle, u.gaveUp, u.waitAsked, u.waitNow = restart, false, asked, now
 	if !u.waiting {
 		u.drainMost = 0
 	}
@@ -193,6 +200,12 @@ func (u *updater) waitFor(gen int) {
 			u.told()
 			return
 		}
+		// Restart now and the drain deadline can cut gateway requests
+		// short. Neither can safely interrupt npm replacing a CLI.
+		if u.cliChanges != 0 {
+			u.mu.Unlock()
+			continue
+		}
 		drained := u.drainMost > 0 && time.Since(u.waitFrom) >= u.drainMost
 		if drained {
 			// the bound `magpie update` was told: what is still in
@@ -249,6 +262,10 @@ func (u *updater) waitFor(gen int) {
 			u.mu.Unlock()
 			return
 		}
+		if u.cliChanges != 0 {
+			u.mu.Unlock()
+			continue
+		}
 		restart := u.whenIdle
 		u.waiting, u.whenIdle = false, nil
 		u.mu.Unlock()
@@ -274,7 +291,7 @@ func (u *updater) autoTick(s settings.Settings) {
 	// in a container the update webhook updates it, once per version
 	// (FireHook), with downloads automatic and nothing in flight
 	if j := u.json(); j.Hook != nil {
-		if !s.NoAutoDownload && u.idle() {
+		if !s.NoAutoDownload && u.canRestart(false) {
 			update.FireHook(update.UpdateHook(), j.Latest, Version, false)
 		}
 		return
@@ -297,14 +314,15 @@ func (u *updater) autoTick(s settings.Settings) {
 // does: the version downloaded and waiting is restarted into as it is,
 // and only with none is the feed asked first (coeo91 on Discord).
 func (u *updater) restartAsked(restart func() bool) {
-	if waiting, _ := u.waitingFor(); !waiting && !u.idle() {
-		u.waitIdle(restart, true)
+	waiting, _ := u.waitingFor()
+	if !u.canRestart(waiting) {
+		u.waitToRestart(restart, true, waiting)
 		return
 	}
 	u.cancelWait()
 	u.recheck(true)
-	if u.asking() || u.json().State != "ready" {
-		u.waitIdle(restart, true)
+	if u.asking() || u.json().State != "ready" || u.changingCLI() {
+		u.waitToRestart(restart, true, waiting)
 		return
 	}
 	restart()

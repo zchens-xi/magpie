@@ -615,7 +615,7 @@ func Run(version string, showMain bool, link string) error {
 	quit.OnClick(func(*application.Context) { go h.AskQuit() })
 	relabel := func() {
 		l := trayMenuLabels(trayLang(settings.Shared().Lang, systemLang), version, ready, pausedNow())
-		if waiting, b := updates.waitingFor(); waiting && ready != "" {
+		if waiting, b := updates.waitingFor(); waiting && ready != "" && !updates.changingCLI() {
 			l.restart = trayRestartNow(trayLang(settings.Shared().Lang, systemLang), b)
 		}
 		open.SetLabel(l.open)

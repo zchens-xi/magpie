@@ -29,8 +29,7 @@ func (u *updater) restartBesideAsked(version string) gateway.RestartReply {
 }
 
 // restartBesideNow is restartBeside for `magpie update --force`: it
-// restarts at once, whatever is in flight and whether or not a window is
-// in use.
+// skips the gateway and window waits, but still lets CLI changes finish.
 func (u *updater) restartBesideNow(version string) gateway.RestartReply {
 	return u.restartBesideWith(version, true, false)
 }
@@ -60,6 +59,11 @@ func (u *updater) restartBesideWith(version string, force, bound bool) gateway.R
 	reply := gateway.RestartReply{Handover: handsOver()}
 	// nor while the user is using a window, or has the main one full
 	// screen (heldAt): the terminal's command isn't theirs in the window
+	if force && u.changingCLI() {
+		u.waitToRestart(restart, true, true)
+		reply.State, reply.Forced, reply.ChangingCLI = "waiting", true, true
+		return reply
+	}
 	if force {
 		u.cancelWait()
 		reply.State, reply.Forced = "restarting", true
@@ -67,7 +71,7 @@ func (u *updater) restartBesideWith(version string, force, bound bool) gateway.R
 		return reply
 	}
 	using := heldAt(time.Now())
-	if waiting, _ := u.waitingFor(); !waiting && u.idle() && !using {
+	if waiting, _ := u.waitingFor(); !waiting && u.canRestart(false) && !using {
 		reply.State = "restarting"
 		go restart() // after the answer: the restart lets this request finish
 		return reply
@@ -81,6 +85,7 @@ func (u *updater) restartBesideWith(version string, force, bound bool) gateway.R
 	}
 	b := restartBusy()
 	reply.State, reply.Busy, reply.Using = "waiting", &b, using
+	reply.ChangingCLI = u.changingCLI()
 	return reply
 }
 
